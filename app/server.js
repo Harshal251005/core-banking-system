@@ -5,7 +5,7 @@ require('dotenv').config();
 
 const path = require('path');
 const app = express();
-const port = 3001;
+const port = process.env.PORT || 3001;
 
 // Middleware
 app.use(cors());
@@ -20,11 +20,11 @@ app.use('/api', (req, res, next) => {
 
 // DB Connection
 const pool = new Pool({
-  user: 'postgres',
-  host: 'localhost',
-  database: 'postgres',
-  password: 'huzaifa123',
-  port: 5432,
+  user: process.env.DB_USER || 'postgres',
+  host: process.env.DB_HOST || 'localhost',
+  database: process.env.DB_NAME || 'postgres',
+  password: process.env.DB_PASSWORD,
+  port: Number(process.env.DB_PORT) || 5432,
 });
 
 // API Routes
@@ -78,17 +78,56 @@ app.get('/api/system-entities', async (req, res) => {
 });
 
 // Advanced POST with Multiple Error Checking
-app.post('/api/customers', async (req, res) => {
-  const { cnic, first_name, last_name, date_of_birth, gender, email, phone, address, city } = req.body;
-  const errors = {};
+app.post('/api/transactions', async (req, res) => {
+  const { account_id, type, amount, description } = req.body;
+  const amt = Number(amount);
 
-  // 1. Manual Validation (Checks multiple things at once)
-  if (!/^[0-9]{5}-[0-9]{7}-[0-9]{1}$/.test(cnic)) {
-    errors.cnic = 'Format: 00000-0000000-0';
+  if (!account_id || !['DEPOSIT', 'WITHDRAWAL'].includes(type) || !(amt > 0)) {
+    return res.status(400).json({ error: 'Invalid transaction data' });
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    errors.email = 'Invalid email address';
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // Lock this account row so parallel requests wait their turn
+    const accRes = await client.query(
+      'SELECT balance FROM accounts WHERE account_id = $1 FOR UPDATE',
+      [account_id]
+    );
+    if (accRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Account not found' });
+    }
+
+    const currentBal = Number(accRes.rows[0].balance);
+    const newBal = type === 'DEPOSIT' ? currentBal + amt : currentBal - amt;
+
+    if (newBal < 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Insufficient funds' });
+    }
+
+    await client.query(
+      'UPDATE accounts SET balance = $1, last_txn_date = CURRENT_DATE WHERE account_id = $2',
+      [newBal, account_id]
+    );
+    await client.query(
+      `INSERT INTO transactions (account_id, txn_type, amount, balance_after, description, status)
+       VALUES ($1, $2, $3, $4, $5, 'SUCCESS')`,
+      [account_id, type, amt, newBal, description || `${type} via Dashboard`]
+    );
+
+    await client.query('COMMIT');
+    res.json({ success: true, newBalance: newBal });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error(err);
+    res.status(500).json({ error: 'Database transaction failed' });
+  } finally {
+    client.release();
   }
+});
   
   const birthYear = new Date(date_of_birth).getFullYear();
   const currentYear = new Date().getFullYear();
