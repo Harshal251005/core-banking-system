@@ -85,6 +85,3 @@ The project is structured into logical development steps to ensure a smooth viva
 | **Complex Views** | `v_customer_financial_summary` with correlated subqueries | ✅ |
 | **DCL** | 4 distinct roles with specific table-level permissions | ✅ |
 
----
-*Developed for the Semester Project — Database Systems (CS-311)*  
-**Team**: **Huzaifa Imran** & **Muhammad Arslan**
